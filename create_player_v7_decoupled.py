@@ -1283,7 +1283,7 @@ def generate_player(target_dir=None):
             activeIndices = [];
 
             // 支援以純數字或 #編號 進行精確序號比對 (如 "5", "#5")
-            const numMatch = query ? query.match(/^#?(\d+)$/) : null;
+            const numMatch = query ? query.match(/^#?(\\d+)$/) : null;
             const targetId = numMatch ? parseInt(numMatch[1], 10) : null;
 
             rawPlaylist.forEach((item, index) => {{
