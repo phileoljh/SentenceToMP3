@@ -951,6 +951,11 @@ def generate_player(target_dir=None):
         const searchInput = document.getElementById('searchInput');
         const clearSearchBtn = document.getElementById('clearSearchBtn');
         let searchDebounceTimer = null;
+        let renderedPlaylistCount = 0;         // 目前已掛載至播放清單 DOM 的筆數
+        const PLAYER_CHUNK_SIZE = 150;         // 首屏秒開渲染筆數
+        const PLAYER_IDLE_CHUNK_SIZE = 250;    // 背景閒置每批靜默掛載筆數
+        let playerIdleHandle = null;
+        let playerIdleUsingRIC = false;
         const skipToggleBtn = document.getElementById('skipToggleBtn');
         const skipToggleText = document.getElementById('skipToggleText');
 
@@ -1215,9 +1220,85 @@ def generate_player(target_dir=None):
             searchInput.focus();
         }}
 
-        // 初始化播放清單 UI (支援以 shouldScroll 決定是否觸發自動滾動)
+        // 取消尚未完成的播放器清單背景預載排程
+        function cancelPlayerBackgroundPreload() {{
+            if (playerIdleHandle !== null) {{
+                if (playerIdleUsingRIC && typeof cancelIdleCallback === 'function') {{
+                    cancelIdleCallback(playerIdleHandle);
+                }} else {{
+                    clearTimeout(playerIdleHandle);
+                }}
+                playerIdleHandle = null;
+                playerIdleUsingRIC = false;
+            }}
+        }}
+
+        // 啟動背景閒置自動預載（於瀏覽器空閒幀無感補齊剩餘清單，拉動捲軸零等待）
+        function schedulePlayerBackgroundPreload() {{
+            cancelPlayerBackgroundPreload();
+            if (renderedPlaylistCount >= activePlaylist.length) return;
+
+            const step = () => {{
+                playerIdleHandle = null;
+                if (renderedPlaylistCount >= activePlaylist.length) return;
+                renderNextPlaylistChunk(PLAYER_IDLE_CHUNK_SIZE);
+                if (renderedPlaylistCount < activePlaylist.length) {{
+                    schedulePlayerBackgroundPreload();
+                }}
+            }};
+
+            if (typeof requestIdleCallback === 'function') {{
+                playerIdleUsingRIC = true;
+                playerIdleHandle = requestIdleCallback(step, {{ timeout: 120 }});
+            }} else {{
+                playerIdleUsingRIC = false;
+                playerIdleHandle = setTimeout(step, 16);
+            }}
+        }}
+
+        // 使用 DocumentFragment 分批掛載播放清單項目
+        function renderNextPlaylistChunk(batchSize = PLAYER_CHUNK_SIZE) {{
+            if (renderedPlaylistCount >= activePlaylist.length) return;
+
+            const query = searchInput.value.trim();
+            const fragment = document.createDocumentFragment();
+            const nextLimit = Math.min(renderedPlaylistCount + batchSize, activePlaylist.length);
+
+            for (let activeIdx = renderedPlaylistCount; activeIdx < nextLimit; activeIdx++) {{
+                const item = activePlaylist[activeIdx];
+                const originalIndex = activeIndices[activeIdx];
+                const displayId = item.id || (originalIndex + 1);
+                const li = document.createElement('li');
+                li.id = 'track-' + originalIndex;
+                li.onclick = () => loadTrack(originalIndex);
+                if (originalIndex === currentIndex) {{
+                    li.classList.add('active');
+                }}
+
+                // 若該單字處於跳過名單且使用者正在進行關鍵字搜尋，醒目標示「已熟」徽章
+                const skipBadgeHtml = (query && item.skipped)
+                    ? '<span class="track-skipped-badge" title="此單字處於已熟/跳過名單中">已熟</span>'
+                    : '';
+
+                li.innerHTML = `
+                    <span class="track-num">${{displayId}}${{skipBadgeHtml}}</span>
+                    <div class="track-content">
+                        <span class="track-word">${{escapeHtml(item.word)}}</span>
+                        <span class="track-meaning">${{escapeHtml(item.meaning)}}</span>
+                    </div>
+                `;
+                fragment.appendChild(li);
+            }}
+
+            playlistUi.appendChild(fragment);
+            renderedPlaylistCount = nextLimit;
+        }}
+
+        // 初始化播放清單 UI (首屏秒開 + 背景閒置預載，支援以 shouldScroll 決定是否觸發自動滾動)
         function initPlaylist(shouldScroll = false) {{
+            cancelPlayerBackgroundPreload();
             playlistUi.innerHTML = '';
+            renderedPlaylistCount = 0;
             
             // 防呆設定跳轉範圍
             jumpInput.max = rawPlaylist.length;
@@ -1246,30 +1327,16 @@ def generate_player(target_dir=None):
                 return;
             }}
 
-            activePlaylist.forEach((item, activeIdx) => {{
-                const originalIndex = activeIndices[activeIdx];
-                const displayId = item.id || (originalIndex + 1);
-                const li = document.createElement('li');
-                li.id = 'track-' + originalIndex;
-                li.onclick = () => loadTrack(originalIndex);
-
-                // 若該單字處於跳過名單且使用者正在進行關鍵字搜尋，醒目標示「已熟」徽章
-                const skipBadgeHtml = (query && item.skipped) 
-                    ? '<span class="track-skipped-badge" title="此單字處於已熟/跳過名單中">已熟</span>' 
-                    : '';
-                
-                li.innerHTML = `
-                    <span class="track-num">${{displayId}}${{skipBadgeHtml}}</span>
-                    <div class="track-content">
-                        <span class="track-word">${{escapeHtml(item.word)}}</span>
-                        <span class="track-meaning">${{escapeHtml(item.meaning)}}</span>
-                    </div>
-                `;
-                playlistUi.appendChild(li);
-            }});
+            // 首屏秒畫第一批次
+            renderNextPlaylistChunk(PLAYER_CHUNK_SIZE);
             
             // 重新為當前歌曲標記高亮樣式 (若由搜尋引發則 shouldScroll 為 false，防止打字時畫面被強行捲動)
             highlightActiveTrack(shouldScroll);
+
+            // 背景閒置靜默補齊剩餘曲目
+            if (renderedPlaylistCount < activePlaylist.length) {{
+                schedulePlayerBackgroundPreload();
+            }}
         }}
 
         // 搜尋篩選與跳過過濾邏輯
@@ -1313,26 +1380,40 @@ def generate_player(target_dir=None):
             initPlaylist(false);
         }}
         
-        // 標記目前高亮曲目並依參數決定是否平滑滾動
+        // 標記目前高亮曲目並依參數決定是否平滑滾動（若目標曲目尚未渲染則即時補齊）
         function highlightActiveTrack(shouldScroll = true) {{
-            document.querySelectorAll('.playlist li').forEach(el => el.classList.remove('active'));
-            const activeItem = document.getElementById('track-' + currentIndex);
+            document.querySelectorAll('.playlist li.active').forEach(el => el.classList.remove('active'));
+            let activeItem = document.getElementById('track-' + currentIndex);
+
+            if (!activeItem) {{
+                const activePos = activeIndices.indexOf(currentIndex);
+                if (activePos >= renderedPlaylistCount) {{
+                    const needed = (activePos - renderedPlaylistCount) + PLAYER_CHUNK_SIZE;
+                    renderNextPlaylistChunk(needed);
+                    if (renderedPlaylistCount < activePlaylist.length) {{
+                        schedulePlayerBackgroundPreload();
+                    }}
+                    activeItem = document.getElementById('track-' + currentIndex);
+                }}
+            }}
             
             if (activeItem) {{
                 activeItem.classList.add('active');
                 
                 if (shouldScroll) {{
-                    // 平滑滾動讓當前音軌保持在固定 header 下方適當位置，避免被毛玻璃面板遮擋
-                    const header = document.querySelector('.player-header');
-                    const headerHeight = header ? header.offsetHeight : 380;
-                    
-                    const elementRect = activeItem.getBoundingClientRect();
-                    const absoluteElementTop = elementRect.top + window.pageYOffset;
-                    const targetScrollTop = absoluteElementTop - headerHeight - 20;
+                    // 等待瀏覽器完成最新 DOM 真實高度排版後再計算座標，確保長距離跳轉 100% 精準不偏移
+                    requestAnimationFrame(() => {{
+                        const header = document.querySelector('.player-header');
+                        const headerHeight = header ? header.offsetHeight : 380;
+                        const elementRect = activeItem.getBoundingClientRect();
+                        const absoluteElementTop = elementRect.top + window.pageYOffset;
+                        const targetScrollTop = Math.max(0, absoluteElementTop - headerHeight - 20);
+                        const distance = Math.abs(window.pageYOffset - targetScrollTop);
 
-                    window.scrollTo({{
-                        top: targetScrollTop,
-                        behavior: 'smooth'
+                        window.scrollTo({{
+                            top: targetScrollTop,
+                            behavior: distance > window.innerHeight * 2 ? 'auto' : 'smooth'
+                        }});
                     }});
                 }}
             }}
@@ -1728,7 +1809,7 @@ def generate_player(target_dir=None):
         .header-actions {
             display: flex;
             align-items: center;
-            gap: 12px;
+            gap: 8px;
             flex-wrap: wrap;
         }
 
@@ -1736,9 +1817,9 @@ def generate_player(target_dir=None):
             display: inline-flex;
             align-items: center;
             gap: 6px;
-            padding: 8px 14px;
+            padding: 8px 12px;
             border-radius: 10px;
-            font-size: 0.88rem;
+            font-size: 0.86rem;
             font-weight: 600;
             text-decoration: none;
             cursor: pointer;
@@ -1746,6 +1827,7 @@ def generate_player(target_dir=None):
             border: 1px solid var(--border-color);
             background: rgba(255, 255, 255, 0.04);
             color: var(--text-main);
+            white-space: nowrap;
         }
 
         .nav-btn:hover {
@@ -1770,8 +1852,8 @@ def generate_player(target_dir=None):
         /* 搜尋輸入區塊 */
         .search-wrapper {
             position: relative;
-            width: 100%;
-            max-width: 320px;
+            width: 230px;
+            max-width: 100%;
         }
 
         .search-wrapper i.search-icon {
@@ -1819,6 +1901,51 @@ def generate_player(target_dir=None):
             color: #fff;
         }
 
+        /* 頂部跳至編號區塊 */
+        .jump-wrapper {
+            display: inline-flex;
+            align-items: center;
+            gap: 6px;
+            background: rgba(15, 23, 42, 0.7);
+            border: 1px solid var(--border-color);
+            border-radius: 10px;
+            padding: 3px 4px 3px 10px;
+        }
+
+        .jump-wrapper label {
+            font-size: 0.82rem;
+            color: var(--text-dim);
+            white-space: nowrap;
+        }
+
+        #read-jump-input {
+            width: 78px;
+            background: transparent;
+            border: none;
+            color: #fff;
+            font-size: 0.86rem;
+            outline: none;
+            padding: 4px 2px;
+        }
+
+        .jump-go-btn {
+            padding: 5px 10px;
+            border-radius: 7px;
+            border: none;
+            background: rgba(99, 102, 241, 0.25);
+            color: #e0e7ff;
+            font-size: 0.82rem;
+            font-weight: 600;
+            cursor: pointer;
+            white-space: nowrap;
+            transition: var(--transition-fast);
+        }
+
+        .jump-go-btn:hover {
+            background: var(--primary-color);
+            color: #ffffff;
+        }
+
         /* 表格排版容器 (啟用固定欄寬提升渲染效率) */
         .table-container {
             background: var(--surface-color);
@@ -1862,8 +1989,6 @@ def generate_player(target_dir=None):
 
         tbody tr {
             transition: background-color 0.15s ease;
-            content-visibility: auto; /* 延遲渲染非可視區域節點，極致優化長清單滾動效能 */
-            contain-intrinsic-size: 0 60px;
         }
 
         tbody tr:hover {
@@ -1988,7 +2113,7 @@ def generate_player(target_dir=None):
         }
 
         .col-action {
-            width: 110px;
+            width: 120px;
             text-align: center;
         }
 
@@ -2004,6 +2129,7 @@ def generate_player(target_dir=None):
             background: rgba(255, 255, 255, 0.04);
             border: 1px solid var(--border-color);
             text-decoration: none;
+            white-space: nowrap;
             transition: var(--transition-fast);
         }
 
@@ -2027,6 +2153,28 @@ def generate_player(target_dir=None):
             margin-bottom: 14px;
             color: rgba(255, 255, 255, 0.15);
             display: block;
+        }
+
+        .empty-action-btn {
+            margin-top: 14px;
+            display: inline-flex;
+            align-items: center;
+            gap: 6px;
+            padding: 7px 14px;
+            border-radius: 8px;
+            border: 1px solid rgba(99, 102, 241, 0.4);
+            background: rgba(99, 102, 241, 0.15);
+            color: #c7d2fe;
+            font-size: 0.85rem;
+            font-weight: 600;
+            cursor: pointer;
+            transition: var(--transition-fast);
+        }
+
+        .empty-action-btn:hover {
+            background: rgba(99, 102, 241, 0.3);
+            color: #ffffff;
+            border-color: var(--primary-color);
         }
 
         /* 無限滾動加載指示區 */
@@ -2056,6 +2204,7 @@ def generate_player(target_dir=None):
                 justify-content: space-between;
             }
             .search-wrapper {
+                width: 100%;
                 max-width: 100%;
             }
         }
@@ -2079,7 +2228,6 @@ def generate_player(target_dir=None):
                 border-radius: 12px;
                 margin-bottom: 10px;
                 background: rgba(30, 41, 59, 0.4);
-                contain-intrinsic-size: 0 180px;
             }
             tbody td {
                 border: none;
@@ -2119,13 +2267,23 @@ def generate_player(target_dir=None):
                 </div>
             </div>
             <div class="header-actions">
-                <button type="button" class="nav-btn" id="read-skip-toggle" style="display: none;" onclick="toggleReadSkipMode()" title="點擊切換是否跳過已熟悉單字">
-                    <i class="fa-solid fa-bullseye"></i> <span id="read-skip-text">🎯 強化模式</span>
-                </button>
+                <div style="display: inline-flex; align-items: center; gap: 6px;">
+                    <button type="button" class="nav-btn" id="read-skip-toggle" onclick="toggleReadSkipMode()" title="點擊切換是否跳過已熟悉單字">
+                        <i class="fa-solid fa-bullseye"></i> <span id="read-skip-text">🎯 強化模式</span>
+                    </button>
+                    <button type="button" class="nav-btn" id="read-skip-edit" onclick="openReadSkipEditor()" title="在網頁上自訂跳過編號 (即刻生效，與播放器同步)" style="padding: 8px 11px;">
+                        <i class="fa-solid fa-gear"></i>
+                    </button>
+                </div>
                 <div class="search-wrapper">
                     <i class="fa-solid fa-magnifying-glass search-icon"></i>
-                    <input type="text" id="search-input" placeholder="搜尋短語、中文或例句 (按 / 聚焦)..." autocomplete="off">
-                    <i class="fa-solid fa-xmark clear-btn" id="clear-btn"></i>
+                    <input type="text" id="search-input" placeholder="搜尋英文單字、中文釋義或編號 (按 / 聚焦)..." autocomplete="off">
+                    <i class="fa-solid fa-xmark clear-btn" id="clear-btn" title="清除搜尋 (Esc)"></i>
+                </div>
+                <div class="jump-wrapper" title="直接跳轉至指定編號並保留前後文">
+                    <label for="read-jump-input">跳至</label>
+                    <input type="number" id="read-jump-input" placeholder="編號" min="1">
+                    <button type="button" class="jump-go-btn" onclick="jumpToReadNumber()">跳轉</button>
                 </div>
                 <a href="player.html" id="player-link" class="nav-btn nav-btn-primary"><i class="fa-solid fa-play"></i> 發音播放器</a>
             </div>
@@ -2167,7 +2325,8 @@ def generate_player(target_dir=None):
         let fullPlaylistData = [];       // 完整原始資料
         let currentFilteredData = [];    // 當前搜尋篩選後的資料
         let renderedCount = 0;           // 目前已掛載到 DOM 的筆數
-        const CHUNK_SIZE = 60;           // 每批次增量渲染筆數 (首屏秒開)
+        const CHUNK_SIZE = 150;          // 首屏渲染筆數 (維持秒開體驗)
+        const IDLE_CHUNK_SIZE = 250;     // 背景閒置預載每批筆數 (搭配 content-visibility: auto 順暢補齊全表)
         let isReadSkipMode = true;       // 是否啟用跳過模式 (若有跳過項目則預設開啟)
         
         // 單一全域 Audio 實例 (避免重複建立音訊物件浪費記憶體)
@@ -2176,6 +2335,8 @@ def generate_player(target_dir=None):
         let activePlayingRow = null;
         let searchDebounceTimer = null;
         let intersectionObserver = null;
+        let idlePreloadHandle = null;
+        let idlePreloadUsingRIC = false;
 
         // 2. 初始化與動態載入 playlist.js
         function init() {
@@ -2190,13 +2351,23 @@ def generate_player(target_dir=None):
                 document.getElementById('pack-title').innerText = '單字搭配短語閱讀清單';
             }
 
-            // 鍵盤快捷鍵 '/' 聚焦搜尋框
+            // 鍵盤快捷鍵 '/' 聚焦搜尋框（若焦點已在輸入框內則不攔截）
             document.addEventListener('keydown', (e) => {
-                if (e.key === '/' && document.activeElement !== document.getElementById('search-input')) {
+                if (e.key === '/' && document.activeElement.tagName !== 'INPUT') {
                     e.preventDefault();
                     document.getElementById('search-input').focus();
                 }
             });
+
+            // 綁定跳至編號輸入框 Enter 鍵
+            const readJumpInput = document.getElementById('read-jump-input');
+            if (readJumpInput) {
+                readJumpInput.addEventListener('keydown', (e) => {
+                    if (e.key === 'Enter') {
+                        jumpToReadNumber();
+                    }
+                });
+            }
 
             // 綁定搜尋事件 (防抖 150ms 與清空按鈕)
             setupSearchListeners();
@@ -2260,20 +2431,22 @@ def generate_player(target_dir=None):
                         }
 
                         fullPlaylistData.forEach(item => {
+                            item.defaultSkipped = defaultSkipSet.has(item.displayNum);
                             item.skipped = activeSkipSet.has(item.displayNum);
                         });
 
-                        // 檢查是否有跳過項目
-                        const hasSkipped = fullPlaylistData.some(item => item.skipped);
-                        const readSkipBtn = document.getElementById('read-skip-toggle');
-                        if (hasSkipped && readSkipBtn) {
-                            readSkipBtn.style.display = 'inline-flex';
-                            isReadSkipMode = true;
-                            updateReadSkipUI();
-                        } else if (readSkipBtn) {
-                            readSkipBtn.style.display = 'none';
-                            isReadSkipMode = false;
+                        // 設定跳至編號輸入框的上下限提示
+                        const readJumpInput = document.getElementById('read-jump-input');
+                        if (readJumpInput && fullPlaylistData.length > 0) {
+                            const maxNum = fullPlaylistData[fullPlaylistData.length - 1].displayNum || fullPlaylistData.length;
+                            readJumpInput.max = maxNum;
+                            readJumpInput.placeholder = `1-${maxNum}`;
                         }
+
+                        // 檢查是否有跳過項目（按鈕常駐顯示，與 player.html 行為一致）
+                        const hasSkipped = fullPlaylistData.some(item => item.skipped);
+                        isReadSkipMode = hasSkipped;
+                        updateReadSkipUI();
 
                         performSearch('');
                     };
@@ -2313,12 +2486,49 @@ def generate_player(target_dir=None):
             document.getElementById('scroll-sentinel').classList.remove('active');
         }
 
-        // 4. 初始化渲染 (重設並渲染第一批次)
+        // 4. 初始化渲染 (重設並渲染第一批次，隨後於背景閒置自動預載剩餘項目)
+        function cancelBackgroundPreload() {
+            if (idlePreloadHandle !== null) {
+                if (idlePreloadUsingRIC && typeof cancelIdleCallback === 'function') {
+                    cancelIdleCallback(idlePreloadHandle);
+                } else {
+                    clearTimeout(idlePreloadHandle);
+                }
+                idlePreloadHandle = null;
+                idlePreloadUsingRIC = false;
+            }
+        }
+
+        function scheduleBackgroundPreload() {
+            cancelBackgroundPreload();
+            if (renderedCount >= currentFilteredData.length) return;
+
+            const step = () => {
+                idlePreloadHandle = null;
+                if (renderedCount >= currentFilteredData.length) return;
+                renderNextChunk(IDLE_CHUNK_SIZE);
+                if (renderedCount < currentFilteredData.length) {
+                    scheduleBackgroundPreload();
+                }
+            };
+
+            if (typeof requestIdleCallback === 'function') {
+                idlePreloadUsingRIC = true;
+                idlePreloadHandle = requestIdleCallback(step, { timeout: 120 });
+            } else {
+                idlePreloadUsingRIC = false;
+                idlePreloadHandle = setTimeout(step, 16);
+            }
+        }
+
         function renderInitial(data) {
             const tbody = document.getElementById('table-body');
             const stats = document.getElementById('stats-display');
             const sentinel = document.getElementById('scroll-sentinel');
             
+            // 取消先前未完成的背景預載排程
+            cancelBackgroundPreload();
+
             // 停止並重設正在播放的音訊
             resetActiveAudioState();
 
@@ -2327,26 +2537,126 @@ def generate_player(target_dir=None):
             renderedCount = 0;
 
             if (data.length === 0) {
-                tbody.innerHTML = `
-                    <tr>
-                        <td colspan="5" class="no-results">
-                            <i class="fa-solid fa-face-frown"></i>
-                            <div>沒有找到符合搜尋條件的項目</div>
-                        </td>
-                    </tr>
-                `;
+                const rawQuery = document.getElementById('search-input').value.trim();
+                if (rawQuery) {
+                    tbody.innerHTML = `
+                        <tr>
+                            <td colspan="5" class="no-results">
+                                <i class="fa-solid fa-magnifying-glass"></i>
+                                <div>沒有找到符合「<strong>${escapeHtml(rawQuery)}</strong>」的單字、釋義或編號</div>
+                                <button type="button" class="empty-action-btn" onclick="clearReadSearch()">
+                                    <i class="fa-solid fa-xmark"></i> 清除搜尋條件
+                                </button>
+                            </td>
+                        </tr>
+                    `;
+                } else {
+                    tbody.innerHTML = `
+                        <tr>
+                            <td colspan="5" class="no-results">
+                                <i class="fa-solid fa-folder-open"></i>
+                                <div>${isReadSkipMode ? '目前強化模式下所有單字皆已被設定為跳過' : '沒有找到任何單字項目'}</div>
+                                ${isReadSkipMode ? '<button type="button" class="empty-action-btn" onclick="toggleReadSkipMode()"><i class="fa-solid fa-book-open"></i> 顯示全部單字</button>' : ''}
+                            </td>
+                        </tr>
+                    `;
+                }
                 sentinel.classList.remove('active');
                 return;
             }
 
-            // 渲染第一批次 (CHUNK_SIZE 筆)
-            renderNextChunk();
+            // 渲染首屏第一批次 (CHUNK_SIZE 筆)
+            renderNextChunk(CHUNK_SIZE);
 
             // 若網址指定 index 或 track 參數，觸發自動載入至目標列並平滑滾動置中
             handleTargetParamScroll();
+
+            // 啟動背景閒置自動預載，讓 3,000+ 筆清單於數百毫秒內無感掛載完畢，拉動捲軸完全零等待
+            if (renderedCount < currentFilteredData.length) {
+                scheduleBackgroundPreload();
+            }
         }
 
-        // 5. 處理網址 index/track 參數精準定位與聚焦 (兩者完全同義，皆為 1-based 單字編號)
+        // 5. 精準捲動定位至指定單字列並觸發呼吸光暈聚焦
+        function scrollToReadItem(targetItem) {
+            if (!targetItem) return false;
+            const targetIdxInFiltered = currentFilteredData.indexOf(targetItem);
+            if (targetIdxInFiltered < 0) return false;
+
+            // 若目標項目尚未渲染，立即同步一次補齊覆蓋至該列
+            if (renderedCount <= targetIdxInFiltered) {
+                const needed = (targetIdxInFiltered - renderedCount) + CHUNK_SIZE;
+                renderNextChunk(needed);
+            }
+
+            // 等待瀏覽器完成最新 DOM 真實高度排版後精準置中並套用呼吸光暈聚焦
+            requestAnimationFrame(() => {
+                const targetRow = document.getElementById(`row-${targetItem.index}`);
+                if (targetRow) {
+                    const rect = targetRow.getBoundingClientRect();
+                    const distance = Math.abs(rect.top - window.innerHeight / 2);
+                    targetRow.scrollIntoView({
+                        behavior: distance > window.innerHeight * 2 ? 'auto' : 'smooth',
+                        block: 'center'
+                    });
+                    // 重新觸發聚焦脈衝動畫
+                    targetRow.classList.remove('target-focused');
+                    void targetRow.offsetWidth;
+                    targetRow.classList.add('target-focused');
+                }
+            });
+
+            // 剩餘部分繼續於背景補齊
+            if (renderedCount < currentFilteredData.length) {
+                scheduleBackgroundPreload();
+            }
+            return true;
+        }
+
+        // 頂部「跳至編號」功能：保留完整前後文並瞬間定位至目標單字
+        function jumpToReadNumber() {
+            const input = document.getElementById('read-jump-input');
+            if (!input || fullPlaylistData.length === 0) return;
+
+            const maxNum = fullPlaylistData[fullPlaylistData.length - 1].displayNum || fullPlaylistData.length;
+            const targetNum = parseInt(input.value, 10);
+            if (isNaN(targetNum) || targetNum < 1 || targetNum > maxNum) {
+                alert(`請輸入 1 到 ${maxNum} 之間的正確單字編號`);
+                return;
+            }
+
+            const targetInFull = fullPlaylistData.find(item => item.displayNum === targetNum) ||
+                                 fullPlaylistData.find(item => item.index === targetNum - 1);
+            if (!targetInFull) {
+                alert(`找不到編號 #${targetNum} 的單字`);
+                return;
+            }
+
+            // 若搜尋框有文字，先清空搜尋以保留完整前後文
+            const searchInput = document.getElementById('search-input');
+            const clearBtn = document.getElementById('clear-btn');
+            if (searchInput && searchInput.value.trim() !== '') {
+                searchInput.value = '';
+                if (clearBtn) clearBtn.style.display = 'none';
+                clearTimeout(searchDebounceTimer);
+                performSearch('');
+            }
+
+            // 若目標單字處於跳過清單且目前為強化模式，詢問是否切換至全部單字模式（與 player.html 一致）
+            if (isReadSkipMode && targetInFull.skipped) {
+                if (!confirm(`單字 #${targetNum} (${targetInFull.word}) 目前處於跳過清單中。是否切換至全部單字模式並跳轉？`)) {
+                    return;
+                }
+                isReadSkipMode = false;
+                updateReadSkipUI();
+                performSearch('');
+            }
+
+            scrollToReadItem(targetInFull);
+            input.value = '';
+        }
+
+        // 處理網址 index/track 參數精準定位與聚焦 (兩者完全同義，皆為 1-based 單字編號)
         function handleTargetParamScroll() {
             if (hasScrolledToTarget) return;
             const targetParam = urlParams.get('index') || urlParams.get('track');
@@ -2356,32 +2666,28 @@ def generate_player(target_dir=None):
             if (isNaN(targetNum) || targetNum < 1) return;
 
             // index=80 與 track=80 完全同義：優先比對 displayNum (如 80)，若無則比對 1-based index (第 80 筆)
-            const targetItem = currentFilteredData.find(item => item.displayNum === targetNum) ||
-                               currentFilteredData.find(item => item.index === targetNum - 1);
+            let targetItem = currentFilteredData.find(item => item.displayNum === targetNum) ||
+                             currentFilteredData.find(item => item.index === targetNum - 1);
 
-            if (targetItem) {
-                const targetIdxInFiltered = currentFilteredData.indexOf(targetItem);
-                if (targetIdxInFiltered >= 0) {
-                    // 若目標項目在尚未渲染的批次，自動擴展渲染直到覆蓋該項目
-                    while (renderedCount <= targetIdxInFiltered && renderedCount < currentFilteredData.length) {
-                        renderNextChunk();
-                    }
-
-                    // 等待 DOM 排版完成後平滑滾動置中並套用呼吸光暈聚焦
-                    setTimeout(() => {
-                        const targetRow = document.getElementById(`row-${targetItem.index}`);
-                        if (targetRow) {
-                            targetRow.scrollIntoView({ behavior: 'smooth', block: 'center' });
-                            targetRow.classList.add('target-focused');
-                            hasScrolledToTarget = true;
-                        }
-                    }, 120);
+            // 若目標單字存在於總表但目前被強化模式隱藏，自動切換至全部單字模式後再聚焦
+            if (!targetItem && isReadSkipMode) {
+                const existsInFull = fullPlaylistData.find(item => item.displayNum === targetNum) ||
+                                     fullPlaylistData.find(item => item.index === targetNum - 1);
+                if (existsInFull) {
+                    isReadSkipMode = false;
+                    updateReadSkipUI();
+                    performSearch('');
+                    return;
                 }
+            }
+
+            if (targetItem && scrollToReadItem(targetItem)) {
+                hasScrolledToTarget = true;
             }
         }
 
-        // 6. 分批增量渲染函式 (每次渲染 CHUNK_SIZE 筆)
-        function renderNextChunk() {
+        // 6. 分批增量渲染函式 (支援自訂單批筆數)
+        function renderNextChunk(batchSize = CHUNK_SIZE) {
             if (renderedCount >= currentFilteredData.length) {
                 document.getElementById('scroll-sentinel').classList.remove('active');
                 return;
@@ -2389,7 +2695,7 @@ def generate_player(target_dir=None):
 
             const tbody = document.getElementById('table-body');
             const fragment = document.createDocumentFragment();
-            const nextLimit = Math.min(renderedCount + CHUNK_SIZE, currentFilteredData.length);
+            const nextLimit = Math.min(renderedCount + batchSize, currentFilteredData.length);
 
             for (let i = renderedCount; i < nextLimit; i++) {
                 const item = currentFilteredData[i];
@@ -2448,12 +2754,12 @@ def generate_player(target_dir=None):
             intersectionObserver = new IntersectionObserver((entries) => {
                 entries.forEach(entry => {
                     if (entry.isIntersecting && renderedCount < currentFilteredData.length) {
-                        renderNextChunk();
+                        renderNextChunk(IDLE_CHUNK_SIZE);
                     }
                 });
             }, {
                 root: null,
-                rootMargin: '400px', // 提前 400px 預先載入，提供無縫滾動體驗
+                rootMargin: '1200px', // 提前 1200px 預先載入，搭配背景閒置預載達成零等待捲動
                 threshold: 0.01
             });
 
@@ -2524,7 +2830,19 @@ def generate_player(target_dir=None):
             }
         }
 
-        // 8. 搜尋監聽 (150ms 防抖處理與快速清空)
+        // 8. 搜尋監聽 (150ms 防抖處理、快速清空與 Esc 快捷鍵)
+        function clearReadSearch(shouldFocus = true) {
+            const searchInput = document.getElementById('search-input');
+            const clearBtn = document.getElementById('clear-btn');
+            searchInput.value = '';
+            clearBtn.style.display = 'none';
+            clearTimeout(searchDebounceTimer);
+            performSearch('');
+            if (shouldFocus) {
+                searchInput.focus();
+            }
+        }
+
         function setupSearchListeners() {
             const searchInput = document.getElementById('search-input');
             const clearBtn = document.getElementById('clear-btn');
@@ -2539,16 +2857,33 @@ def generate_player(target_dir=None):
                 }, 150); // 150ms 防抖，大幅降低打字時的 CPU 運算與 DOM 渲染開銷
             });
 
+            // 搜尋框按 Esc 快速清空並失焦（與 player.html 一致）
+            searchInput.addEventListener('keydown', (e) => {
+                if (e.key === 'Escape') {
+                    clearReadSearch(false);
+                    searchInput.blur();
+                }
+            });
+
             clearBtn.addEventListener('click', () => {
-                searchInput.value = '';
-                clearBtn.style.display = 'none';
-                clearTimeout(searchDebounceTimer);
-                performSearch('');
-                searchInput.focus();
+                clearReadSearch(true);
             });
         }
 
+        function getSkipStorageKey() {
+            const pathParts = decodeURI(window.location.pathname).split('/').filter(Boolean);
+            const localFolder = pathParts.length >= 2 ? pathParts[pathParts.length - 2] : 'root';
+            const currentScope = packName || (localFolder !== 'root' ? localFolder : 'root');
+            return 'custom_skip_' + currentScope;
+        }
+
         function toggleReadSkipMode() {
+            const skippedTotal = fullPlaylistData.filter(it => it.skipped).length;
+            if (skippedTotal === 0 && !isReadSkipMode) {
+                // 若目前跳過數為 0，引導使用者開啟自訂編輯器（與 player.html 一致）
+                openReadSkipEditor();
+                return;
+            }
             isReadSkipMode = !isReadSkipMode;
             updateReadSkipUI();
             const query = document.getElementById('search-input').value.trim().toLowerCase();
@@ -2560,27 +2895,97 @@ def generate_player(target_dir=None):
             const text = document.getElementById('read-skip-text');
             if (!btn || !text) return;
             const skippedCount = fullPlaylistData.filter(it => it.skipped).length;
-            if (isReadSkipMode) {
+            if (isReadSkipMode && skippedCount > 0) {
                 text.innerHTML = `🎯 強化模式 (已跳過 ${skippedCount} 字)`;
                 btn.style.borderColor = 'rgba(99, 102, 241, 0.45)';
                 btn.style.color = '#a5b4fc';
                 btn.title = "點擊顯示全部單字 (包含已熟單字)";
             } else {
-                text.innerHTML = `📖 全部單字 (共 ${fullPlaylistData.length} 字)`;
+                text.innerHTML = skippedCount > 0
+                    ? `📖 全部單字 (共 ${fullPlaylistData.length} 字)`
+                    : `🎯 強化模式 (0 字)`;
                 btn.style.borderColor = 'var(--border-color)';
                 btn.style.color = 'var(--text-dim)';
-                btn.title = "點擊切換為強化模式 (自動隱藏已熟單字)";
+                btn.title = skippedCount > 0
+                    ? "點擊切換為強化模式 (自動隱藏已熟單字)"
+                    : "點擊設定欲跳過的單字編號";
             }
         }
 
+        // 開啟自訂跳過編號編輯器 (與 player.html 共用同一組 localStorage 設定，即時同步)
+        function openReadSkipEditor() {
+            const currentSkippedIds = fullPlaylistData.filter(it => it.skipped).map(it => it.displayNum);
+            const defaultStr = formatNumberRanges(currentSkippedIds);
+            const storageKey = getSkipStorageKey();
+
+            const inputStr = prompt(
+                "【即時自訂跳過單字編號】\n" +
+                "請輸入您已熟悉、想要跳過的單字編號 (支援如 1-10, 15, 18, 22)：\n" +
+                "💡 提示：在此修改後會立即生效並與播放器同步記住，無需重新跑 Python！\n" +
+                "💡 若輸入「reset」或留空送出，將重置還原為 skip.js 檔案原始設定。",
+                defaultStr
+            );
+            if (inputStr === null) return; // 使用者按取消
+
+            const trimmed = inputStr.trim();
+            if (trimmed.toLowerCase() === 'reset' || trimmed === '') {
+                localStorage.removeItem(storageKey);
+                fullPlaylistData.forEach(item => {
+                    item.skipped = !!item.defaultSkipped;
+                });
+            } else {
+                const newSkipSet = parseRangeStringToSet(trimmed);
+                fullPlaylistData.forEach(item => {
+                    item.skipped = newSkipSet.has(item.displayNum);
+                });
+                localStorage.setItem(storageKey, trimmed);
+            }
+
+            const newSkippedTotal = fullPlaylistData.filter(it => it.skipped).length;
+            isReadSkipMode = newSkippedTotal > 0;
+            updateReadSkipUI();
+            const query = document.getElementById('search-input').value.trim().toLowerCase();
+            performSearch(query);
+        }
+
+        // 將數字陣列格式化為連續區間字串 (例如 [1,2,3,5,6] -> "1-3, 5-6")
+        function formatNumberRanges(numbers) {
+            if (!numbers || numbers.length === 0) return "";
+            const sorted = [...new Set(numbers)].sort((a, b) => a - b);
+            const ranges = [];
+            let start = sorted[0];
+            let end = sorted[0];
+
+            for (let i = 1; i < sorted.length; i++) {
+                if (sorted[i] === end + 1) {
+                    end = sorted[i];
+                } else {
+                    ranges.push(start === end ? `${start}` : `${start}-${end}`);
+                    start = sorted[i];
+                    end = sorted[i];
+                }
+            }
+            ranges.push(start === end ? `${start}` : `${start}-${end}`);
+            return ranges.join(', ');
+        }
+
         function performSearch(query) {
+            // 支援以純數字或 #編號 進行精準序號比對 (如 "5", "#5")
+            const numMatch = query ? query.match(/^#?(\d+)$/) : null;
+            const targetId = numMatch ? parseInt(numMatch[1], 10) : null;
+
             currentFilteredData = fullPlaylistData.filter(item => {
-                // 若處於強化跳過模式且單字已被標記為跳過，則排除
+                if (query) {
+                    // 主動搜尋時穿透強化模式（讓已熟單字也能被找到並顯示「已熟」徽章），
+                    // 僅比對單字、中文釋義與序號，嚴格排除例句造成的假陽性干擾
+                    const wordMatch = item.word && item.word.toLowerCase().includes(query);
+                    const meaningMatch = item.meaning && item.meaning.toLowerCase().includes(query);
+                    const idMatch = targetId !== null && item.displayNum === targetId;
+                    return wordMatch || meaningMatch || idMatch;
+                }
+                // 無搜尋關鍵字時，依據強化模式決定是否過濾已熟單字
                 if (isReadSkipMode && item.skipped) {
                     return false;
-                }
-                if (query) {
-                    return item._searchIndex && item._searchIndex.includes(query);
                 }
                 return true;
             });
@@ -2611,11 +3016,11 @@ def generate_player(target_dir=None):
                 return resultSet;
             }
             const clean = str.replace(/[,;]/g, ' ');
-            const tokens = clean.split(/\\s+/);
+            const tokens = clean.split(/\s+/);
             for (const tok of tokens) {
                 const trimmed = tok.trim();
                 if (!trimmed) continue;
-                const rangeMatch = trimmed.match(/^(\\d+)\\s*[-~]\\s*(\\d+)$/);
+                const rangeMatch = trimmed.match(/^(\d+)\s*[-~]\s*(\d+)$/);
                 if (rangeMatch) {
                     let s = parseInt(rangeMatch[1], 10);
                     let e = parseInt(rangeMatch[2], 10);
@@ -2625,7 +3030,7 @@ def generate_player(target_dir=None):
                     }
                     continue;
                 }
-                const singleMatch = trimmed.match(/^(\\d+)/);
+                const singleMatch = trimmed.match(/^(\d+)/);
                 if (singleMatch) {
                     const n = parseInt(singleMatch[1], 10);
                     if (n >= 1) resultSet.add(n);
