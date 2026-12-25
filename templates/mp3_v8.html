@@ -665,13 +665,14 @@
         }
 
         function getTtsSettings() {
-            const defaults = { mode: 'word_zh_sentence', accent: 'en-US', voiceName: '', rate: 1.0 };
+            const defaults = { mode: 'word_zh_sentence', accent: 'en-US', voiceName: '', zhVoiceName: '', rate: 1.0 };
             try {
                 const saved = JSON.parse(localStorage.getItem(TTS_SETTINGS_KEY) || '{}');
                 return {
                     mode: saved.mode || defaults.mode,
                     accent: saved.accent || defaults.accent,
                     voiceName: typeof saved.voiceName === 'string' ? saved.voiceName : '',
+                    zhVoiceName: typeof saved.zhVoiceName === 'string' ? saved.zhVoiceName : '',
                     rate: parseFloat(saved.rate) || defaults.rate
                 };
             } catch (e) {
@@ -679,7 +680,7 @@
             }
         }
 
-        function selectBestVoice(targetLang, preferredVoiceName = '') {
+        function selectBestVoice(targetLang, preferredVoiceName = '', role = '', preferredZhVoiceName = '') {
             if (!availableVoices.length && hasSpeechSupport) {
                 availableVoices = window.speechSynthesis.getVoices() || [];
             }
@@ -692,6 +693,10 @@
                 const exactVoice = availableVoices.find(v => v.name === preferredVoiceName);
                 if (exactVoice) return exactVoice;
             }
+            if (langPrefix === 'zh' && preferredZhVoiceName) {
+                const exactZhVoice = availableVoices.find(v => v.name === preferredZhVoiceName);
+                if (exactZhVoice) return exactZhVoice;
+            }
 
             let candidates = availableVoices.filter(v => (v.lang || '').toLowerCase().replace('_', '-') === normalized);
             if (!candidates.length) {
@@ -699,20 +704,34 @@
             }
             if (!candidates.length) return null;
 
-            if (langPrefix === 'en') {
-                const defaultVoice = candidates.find(v => v.default);
-                if (defaultVoice) return defaultVoice;
-                return candidates[0];
+            // 系統預設（自動）模式：單字 Andrew、例句 Aria、中文 Hanhan（找不到再退回 HsiaoChen 與自然人聲）
+            if (role === 'zh') {
+                const hanhanMatch = candidates.find(v => /hanhan/i.test(v.name || ''));
+                if (hanhanMatch) return hanhanMatch;
+            }
+            const rolePreferredPattern = role === 'word'
+                ? /andrew/i
+                : role === 'sentence'
+                    ? /aria/i
+                    : role === 'zh'
+                        ? /hsiaochen/i
+                        : null;
+            if (rolePreferredPattern) {
+                const roleMatch = candidates.find(v => rolePreferredPattern.test(v.name || ''));
+                if (roleMatch) return roleMatch;
             }
 
+            // 退回與 ReadFrog 相同的自然人聲優先權重（避免落入 Windows 離線機械音）
+            const readFrogNaturalPattern = /natural|google|andrew|aria|jenny|guy|sonia|samantha|hsiaochen/i;
             const scoreVoice = (v) => {
                 const name = (v.name || '').toLowerCase();
                 let score = 0;
+                if (readFrogNaturalPattern.test(name)) score += 60;
                 if (name.includes('natural')) score += 50;
                 if (name.includes('online')) score += 20;
                 if (name.includes('google')) score += 35;
-                if (name.includes('microsoft')) score += 15;
-                if (v.localService === false) score += 10;
+                if (name.includes('microsoft')) score += 10;
+                if (v.localService === false) score += 15;
                 return score;
             };
             candidates.sort((a, b) => scoreVoice(b) - scoreVoice(a));
@@ -1181,12 +1200,12 @@
             const cleanMeaning = cleanTextForTTS(item.meaning);
             const cleanSentence = cleanTextForTTS(item.sentence);
 
-            if (cleanWord) queue.push({ text: cleanWord, lang: settings.accent });
+            if (cleanWord) queue.push({ text: cleanWord, lang: settings.accent, role: 'word' });
             if ((settings.mode === 'word_zh_sentence' || settings.mode === 'word_zh') && cleanMeaning) {
-                queue.push({ text: cleanMeaning, lang: 'zh-TW' });
+                queue.push({ text: cleanMeaning, lang: 'zh-TW', role: 'zh' });
             }
             if ((settings.mode === 'word_zh_sentence' || settings.mode === 'word_sentence') && cleanSentence) {
-                queue.push({ text: cleanSentence, lang: settings.accent });
+                queue.push({ text: cleanSentence, lang: settings.accent, role: 'sentence' });
             }
 
             if (!queue.length) return;
@@ -1211,7 +1230,7 @@
                 const utterance = new SpeechSynthesisUtterance(seg.text);
                 utterance.lang = seg.lang;
                 utterance.rate = settings.rate;
-                const bestVoice = selectBestVoice(seg.lang, settings.voiceName);
+                const bestVoice = selectBestVoice(seg.lang, settings.voiceName, seg.role, settings.zhVoiceName);
                 if (bestVoice) utterance.voice = bestVoice;
 
                 activeUtterance = utterance;

@@ -182,24 +182,39 @@
         /* V8 瀏覽器即時朗讀狀態與語音設定列（取代原 <audio> 位置） */
         .tts-bar {
             display: flex;
-            flex-wrap: wrap;
-            align-items: center;
-            justify-content: space-between;
-            gap: 8px;
+            flex-direction: column;
+            align-items: stretch;
+            gap: 6px;
             background: rgba(15, 23, 42, 0.55);
             border: 1px solid var(--border-color);
             border-radius: 12px;
-            padding: 7px 12px;
+            padding: 8px 12px;
             margin-bottom: 12px;
+        }
+
+        .tts-row {
+            display: flex;
+            align-items: center;
+            gap: 6px;
+            min-width: 0;
         }
 
         .tts-status {
             display: inline-flex;
             align-items: center;
+            justify-content: flex-end;
             gap: 7px;
-            font-size: 0.8rem;
+            font-size: 0.78rem;
             color: var(--text-dim);
+            flex: 1;
             min-width: 0;
+            margin-left: 4px;
+        }
+
+        .tts-status #ttsStatusText {
+            white-space: nowrap;
+            overflow: hidden;
+            text-overflow: ellipsis;
         }
 
         .tts-dot {
@@ -227,13 +242,6 @@
             50% { transform: scale(1.35); opacity: 0.6; }
         }
 
-        .tts-controls {
-            display: flex;
-            align-items: center;
-            gap: 6px;
-            flex-wrap: wrap;
-        }
-
         .tts-select {
             background: rgba(30, 41, 59, 0.85);
             border: 1px solid var(--border-color);
@@ -244,10 +252,13 @@
             outline: none;
             cursor: pointer;
             transition: var(--transition);
+            flex-shrink: 0;
         }
 
         .tts-voice-select {
-            max-width: 170px;
+            flex: 1;
+            min-width: 0;
+            max-width: none;
             text-overflow: ellipsis;
         }
 
@@ -654,18 +665,18 @@
                 padding: 6px 10px;
                 margin-bottom: 10px;
             }
-            .tts-status {
-                font-size: 0.75rem;
-                width: 100%;
+            .tts-row {
+                flex-wrap: wrap;
             }
-            .tts-controls {
-                width: 100%;
-                justify-content: space-between;
+            .tts-status {
+                font-size: 0.74rem;
+                justify-content: flex-start;
+                flex: 1 1 120px;
+                margin-left: 0;
             }
             .tts-select {
                 font-size: 0.74rem;
                 padding: 3px 6px;
-                flex: 1;
             }
 
             /* 手機版儀表板改為 Grid 雙排佈局，徹底解決重疊遮擋問題 */
@@ -788,23 +799,12 @@
 
             <!-- V8 瀏覽器即時朗讀控制與狀態列（取代 MP3 音源器） -->
             <div class="tts-bar">
-                <div class="tts-status">
-                    <span class="tts-dot" id="ttsStatusDot"></span>
-                    <span id="ttsStatusText">就緒（免 MP3，瀏覽器即時朗讀）</span>
-                </div>
-                <div class="tts-controls">
+                <div class="tts-row">
                     <select id="ttsModeSelect" class="tts-select" title="選擇朗讀內容" onchange="saveTtsSettings()">
                         <option value="word_zh_sentence">單字＋中文＋例句</option>
                         <option value="word_sentence">單字＋例句</option>
                         <option value="word_zh">單字＋中文</option>
                         <option value="word_only">僅單字</option>
-                    </select>
-                    <select id="ttsAccentSelect" class="tts-select" title="選擇英文發音口音" onchange="handleAccentChange()">
-                        <option value="en-US">美式 US</option>
-                        <option value="en-GB">英式 UK</option>
-                    </select>
-                    <select id="ttsVoiceSelect" class="tts-select tts-voice-select" title="選擇英文發音人聲" onchange="handleVoiceChange()">
-                        <option value="">系統預設 (自動)</option>
                     </select>
                     <select id="ttsRateSelect" class="tts-select" title="調整朗讀語速" onchange="saveTtsSettings()">
                         <option value="0.6">0.6x</option>
@@ -814,6 +814,22 @@
                         <option value="1.1">1.1x</option>
                         <option value="1.25">1.25x</option>
                         <option value="1.5">1.5x</option>
+                    </select>
+                    <div class="tts-status">
+                        <span class="tts-dot" id="ttsStatusDot"></span>
+                        <span id="ttsStatusText">就緒（免 MP3，瀏覽器即時朗讀）</span>
+                    </div>
+                </div>
+                <div class="tts-row">
+                    <select id="ttsAccentSelect" class="tts-select" title="選擇英文發音口音" onchange="handleAccentChange()">
+                        <option value="en-US">美式 US</option>
+                        <option value="en-GB">英式 UK</option>
+                    </select>
+                    <select id="ttsVoiceSelect" class="tts-select tts-voice-select" title="選擇英文發音人聲" onchange="handleVoiceChange()">
+                        <option value="">英文：系統預設 (自動)</option>
+                    </select>
+                    <select id="ttsZhVoiceSelect" class="tts-select tts-voice-select" title="選擇中文發音人聲 (zh-TW)" onchange="handleZhVoiceChange()">
+                        <option value="">中文：Hanhan (預設)</option>
                     </select>
                 </div>
             </div>
@@ -884,6 +900,7 @@
         let availableVoices = [];   // 瀏覽器可用語音清單
         let activeUtterance = null; // 保留參考避免部分瀏覽器 GC 回收導致 onend 不觸發
         let preferredEnVoiceName = ''; // 使用者自選英文人聲名稱（空字串代表系統預設）
+        let preferredZhVoiceName = ''; // 使用者自選中文人聲名稱（空字串代表系統預設）
 
         const appBody = document.getElementById('appBody');
         const displayWord = document.getElementById('current-word');
@@ -901,6 +918,7 @@
         const ttsModeSelect = document.getElementById('ttsModeSelect');
         const ttsAccentSelect = document.getElementById('ttsAccentSelect');
         const ttsVoiceSelect = document.getElementById('ttsVoiceSelect');
+        const ttsZhVoiceSelect = document.getElementById('ttsZhVoiceSelect');
         const ttsRateSelect = document.getElementById('ttsRateSelect');
 
         let searchDebounceTimer = null;
@@ -927,6 +945,7 @@
                 if (saved.accent && ttsAccentSelect) ttsAccentSelect.value = saved.accent;
                 if (saved.rate && ttsRateSelect) ttsRateSelect.value = String(saved.rate);
                 if (typeof saved.voiceName === 'string') preferredEnVoiceName = saved.voiceName;
+                if (typeof saved.zhVoiceName === 'string') preferredZhVoiceName = saved.zhVoiceName;
             } catch (e) {
                 // 忽略格式異常
             }
@@ -938,6 +957,7 @@
                     mode: ttsModeSelect ? ttsModeSelect.value : 'word_zh_sentence',
                     accent: ttsAccentSelect ? ttsAccentSelect.value : 'en-US',
                     voiceName: preferredEnVoiceName || '',
+                    zhVoiceName: preferredZhVoiceName || '',
                     rate: parseFloat(ttsRateSelect ? ttsRateSelect.value : '1.0') || 1.0
                 };
                 localStorage.setItem(TTS_SETTINGS_KEY, JSON.stringify(data));
@@ -950,7 +970,7 @@
         function formatVoiceLabel(voice) {
             const raw = voice.name || '未知語音';
             return raw
-                .replace(/\s*-\s*English\s*\([^)]*\)/i, '')
+                .replace(/\s*-\s*(English|Chinese)\s*\([^)]*\)/i, '')
                 .replace(/\s*Online\s*\(Natural\)/i, ' (Natural)')
                 .trim();
         }
@@ -969,7 +989,7 @@
             ttsVoiceSelect.innerHTML = '';
             const defaultOpt = document.createElement('option');
             defaultOpt.value = '';
-            defaultOpt.textContent = '系統預設 (自動)';
+            defaultOpt.textContent = '英文：系統預設 (自動)';
             ttsVoiceSelect.appendChild(defaultOpt);
 
             matched.forEach(v => {
@@ -982,6 +1002,35 @@
             // 若先前記憶的人聲存在於目前口音清單則自動選取
             const hasSaved = preferredEnVoiceName && matched.some(v => v.name === preferredEnVoiceName);
             ttsVoiceSelect.value = hasSaved ? preferredEnVoiceName : '';
+        }
+
+        // 動態填入可用台灣繁中 (zh-TW) 語音清單，預設優先採用 Hanhan
+        function populateZhVoiceSelect() {
+            if (!ttsZhVoiceSelect) return;
+
+            const zhVoices = availableVoices.filter(v => (v.lang || '').toLowerCase().replace('_', '-') === 'zh-tw');
+            zhVoices.sort((a, b) => {
+                const hanA = /hanhan/i.test(a.name || '') ? 0 : 1;
+                const hanB = /hanhan/i.test(b.name || '') ? 0 : 1;
+                if (hanA !== hanB) return hanA - hanB;
+                return (a.name || '').localeCompare(b.name || '');
+            });
+
+            ttsZhVoiceSelect.innerHTML = '';
+            const defaultOpt = document.createElement('option');
+            defaultOpt.value = '';
+            defaultOpt.textContent = '中文：Hanhan (預設)';
+            ttsZhVoiceSelect.appendChild(defaultOpt);
+
+            zhVoices.forEach(v => {
+                const opt = document.createElement('option');
+                opt.value = v.name;
+                opt.textContent = formatVoiceLabel(v);
+                ttsZhVoiceSelect.appendChild(opt);
+            });
+
+            const hasSaved = preferredZhVoiceName && zhVoices.some(v => v.name === preferredZhVoiceName);
+            ttsZhVoiceSelect.value = hasSaved ? preferredZhVoiceName : '';
         }
 
         function handleAccentChange() {
@@ -999,6 +1048,13 @@
             saveTtsSettings();
         }
 
+        function handleZhVoiceChange() {
+            if (ttsZhVoiceSelect) {
+                preferredZhVoiceName = ttsZhVoiceSelect.value;
+            }
+            saveTtsSettings();
+        }
+
         // 載入瀏覽器語音清單（相容非同步 voiceschanged 事件）
         function initVoices() {
             if (!hasSpeechSupport) {
@@ -1008,6 +1064,7 @@
             const refreshVoices = () => {
                 availableVoices = window.speechSynthesis.getVoices() || [];
                 populateVoiceSelect();
+                populateZhVoiceSelect();
             };
             refreshVoices();
             if ('onvoiceschanged' in window.speechSynthesis) {
@@ -1015,8 +1072,8 @@
             }
         }
 
-        // 挑選語音：優先使用使用者自選；若為「系統預設」則比照原範本採用該口音系統預設語音
-        function selectBestVoice(targetLang) {
+        // 挑選語音：優先使用使用者自選；若為「系統預設 (自動)」則依片段角色對齊 vocab_audio_md.py (Andrew / Aria / HsiaoChen)，並退回自然人聲權重
+        function selectBestVoice(targetLang, role = '') {
             if (!availableVoices.length && hasSpeechSupport) {
                 availableVoices = window.speechSynthesis.getVoices() || [];
             }
@@ -1025,10 +1082,14 @@
             const normalized = targetLang.toLowerCase();
             const langPrefix = normalized.split('-')[0];
 
-            // 若為英文且使用者已於選單指定特定人聲，優先精準套用
+            // 若使用者已於選單指定特定人聲，優先精準套用
             if (langPrefix === 'en' && preferredEnVoiceName) {
                 const exactVoice = availableVoices.find(v => v.name === preferredEnVoiceName);
                 if (exactVoice) return exactVoice;
+            }
+            if (langPrefix === 'zh' && preferredZhVoiceName) {
+                const exactZhVoice = availableVoices.find(v => v.name === preferredZhVoiceName);
+                if (exactZhVoice) return exactZhVoice;
             }
 
             // 精確符合語言碼（例如 en-us / en-gb / zh-tw）
@@ -1038,22 +1099,34 @@
             }
             if (!candidates.length) return null;
 
-            // 系統預設（自動）模式：優先採用瀏覽器標記為 default 的語音，貼近原範本預設聽感
-            if (langPrefix === 'en') {
-                const defaultVoice = candidates.find(v => v.default);
-                if (defaultVoice) return defaultVoice;
-                return candidates[0];
+            // 系統預設（自動）模式：單字 Andrew、例句 Aria、中文 Hanhan（找不到再退回 HsiaoChen 與自然人聲）
+            if (role === 'zh') {
+                const hanhanMatch = candidates.find(v => /hanhan/i.test(v.name || ''));
+                if (hanhanMatch) return hanhanMatch;
+            }
+            const rolePreferredPattern = role === 'word'
+                ? /andrew/i
+                : role === 'sentence'
+                    ? /aria/i
+                    : role === 'zh'
+                        ? /hsiaochen/i
+                        : null;
+            if (rolePreferredPattern) {
+                const roleMatch = candidates.find(v => rolePreferredPattern.test(v.name || ''));
+                if (roleMatch) return roleMatch;
             }
 
-            // 中文釋義維持優先挑選自然人聲
+            // 退回與 ReadFrog 相同的自然人聲優先權重（避免落入 Windows 離線機械音）
+            const readFrogNaturalPattern = /natural|google|andrew|aria|jenny|guy|sonia|samantha|hsiaochen/i;
             const scoreVoice = (v) => {
                 const name = (v.name || '').toLowerCase();
                 let score = 0;
+                if (readFrogNaturalPattern.test(name)) score += 60;
                 if (name.includes('natural')) score += 50;
                 if (name.includes('online')) score += 20;
                 if (name.includes('google')) score += 35;
-                if (name.includes('microsoft')) score += 15;
-                if (v.localService === false) score += 10;
+                if (name.includes('microsoft')) score += 10;
+                if (v.localService === false) score += 15;
                 return score;
             };
 
@@ -1110,13 +1183,13 @@
             const cleanSentence = cleanTextForTTS(item.sentence);
 
             if (cleanWord) {
-                queue.push({ text: cleanWord, lang: enLang, label: '英文單字' });
+                queue.push({ text: cleanWord, lang: enLang, label: '英文單字', role: 'word' });
             }
             if ((mode === 'word_zh_sentence' || mode === 'word_zh') && cleanMeaning) {
-                queue.push({ text: cleanMeaning, lang: 'zh-TW', label: '中文釋義' });
+                queue.push({ text: cleanMeaning, lang: 'zh-TW', label: '中文釋義', role: 'zh' });
             }
             if ((mode === 'word_zh_sentence' || mode === 'word_sentence') && cleanSentence) {
-                queue.push({ text: cleanSentence, lang: enLang, label: '英文例句' });
+                queue.push({ text: cleanSentence, lang: enLang, label: '英文例句', role: 'sentence' });
             }
 
             return queue;
@@ -1165,7 +1238,7 @@
                 utterance.lang = seg.lang;
                 utterance.rate = rateVal;
 
-                const bestVoice = selectBestVoice(seg.lang);
+                const bestVoice = selectBestVoice(seg.lang, seg.role);
                 if (bestVoice) {
                     utterance.voice = bestVoice;
                 }
